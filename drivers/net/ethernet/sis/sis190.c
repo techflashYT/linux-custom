@@ -280,6 +280,7 @@ struct sis190_private {
 	struct sk_buff *Rx_skbuff[NUM_RX_DESC];
 	struct sk_buff *Tx_skbuff[NUM_TX_DESC];
 	struct work_struct phy_task;
+	struct delayed_work rx_refill;
 	struct timer_list timer;
 	u32 msg_enable;
 	struct mii_if_info mii_if;
@@ -518,7 +519,7 @@ static u32 sis190_rx_fill(struct sis190_private *tp, struct net_device *dev,
 {
 	u32 cur;
 
-	for (cur = start; cur < end; cur++) {
+	for (cur = start; cur != end; cur++) {
 		unsigned int i = cur % NUM_RX_DESC;
 
 		if (tp->Rx_skbuff[i])
@@ -742,6 +743,7 @@ static irqreturn_t sis190_irq(int irq, void *__dev)
 	struct sis190_private *tp = netdev_priv(dev);
 	void __iomem *ioaddr = tp->mmio_addr;
 	unsigned int handled = 0;
+	bool holes;
 	u32 status;
 
 	status = SIS_R32(IntrStatus);
@@ -751,9 +753,12 @@ static irqreturn_t sis190_irq(int irq, void *__dev)
 
 	handled = 1;
 
+	/* The Rx ring state is shared with the Rx recovery work item */
+	spin_lock(&tp->lock);
+
 	if (unlikely(!netif_running(dev))) {
 		sis190_asic_down(ioaddr);
-		goto out;
+		goto out_unlock;
 	}
 
 	SIS_W32(IntrStatus, status);
@@ -766,11 +771,28 @@ static irqreturn_t sis190_irq(int irq, void *__dev)
 		schedule_work(&tp->phy_task);
 	}
 
-	if (status & RxQInt)
+	/* Note any gap from an earlier failed refill before we try to close it */
+	holes = tp->dirty_rx != tp->cur_rx;
+
+	/* Also drain on empty: frames may be pending without an RxQInt */
+	if (status & (RxQInt | RxQEmpty))
 		sis190_rx_interrupt(dev, tp, ioaddr);
 
 	if (status & TxQ0Int)
 		sis190_tx_interrupt(dev, tp, ioaddr);
+
+	/*
+	 * RxQEmpty with a gap in the ring: the chip ran into an unfilled
+	 * descriptor and stopped.  Everything it received has been drained
+	 * above, so rebuild and restart it from process context.
+	 */
+	if ((status & RxQEmpty) && (holes || tp->dirty_rx != tp->cur_rx)) {
+		if (net_ratelimit())
+			netdev_info(dev, "Rx ring ran dry, restarting\n");
+		schedule_delayed_work(&tp->rx_refill, 1);
+	}
+out_unlock:
+	spin_unlock(&tp->lock);
 out:
 	return IRQ_RETVAL(handled);
 }
@@ -1138,6 +1160,52 @@ static void sis190_tx_clear(struct sis190_private *tp)
 	tp->cur_tx = tp->dirty_tx = 0;
 }
 
+/*
+ * Rx recovery, run when the chip reports RxQEmpty with a gap in the ring,
+ * i.e. it ran into a descriptor we hadn't refilled (buffer allocation failed
+ * in atomic context) and stopped, which would otherwise be permanent since no
+ * further Rx interrupts arrive to trigger a refill.  The Rx ring may come up
+ * only partially filled; the chip then halts at the first unfilled slot and we
+ * are back here.
+ */
+static void sis190_rx_refill_task(struct work_struct *work)
+{
+	struct sis190_private *tp =
+		container_of(work, struct sis190_private, rx_refill.work);
+	struct net_device *dev = tp->dev;
+	void __iomem *ioaddr = tp->mmio_addr;
+	unsigned long flags;
+	u32 filled;
+
+	if (!netif_running(dev))
+		return;
+
+	netif_tx_disable(dev);
+
+	spin_lock_irqsave(&tp->lock, flags);
+
+	sis190_soft_reset(ioaddr);	/* also masks and acks interrupts */
+
+	sis190_tx_clear(tp);
+	sis190_rx_clear(tp);
+	tp->dirty_rx = tp->cur_rx = 0;
+
+	filled = sis190_rx_fill(tp, dev, 0, NUM_RX_DESC);
+	if (filled) {
+		/* Only 'filled' slots are readable, the rest refill later */
+		tp->dirty_rx = filled - NUM_RX_DESC;
+		sis190_mark_as_last_descriptor(tp->RxDescRing +
+					       NUM_RX_DESC - 1);
+	}
+
+	spin_unlock_irqrestore(&tp->lock, flags);
+
+	if (filled)
+		sis190_hw_start(dev);
+	else	/* no memory at all, stay quiet and retry shortly */
+		schedule_delayed_work(&tp->rx_refill, HZ / 20);
+}
+
 static void sis190_down(struct net_device *dev)
 {
 	struct sis190_private *tp = netdev_priv(dev);
@@ -1163,6 +1231,8 @@ static void sis190_down(struct net_device *dev)
 		synchronize_rcu();
 
 	} while (SIS_R32(IntrMask));
+
+	cancel_delayed_work_sync(&tp->rx_refill);
 
 	sis190_tx_clear(tp);
 	sis190_rx_clear(tp);
@@ -1911,6 +1981,7 @@ static int sis190_init_one(struct pci_dev *pdev,
 	sis190_init_rxfilter(dev);
 
 	INIT_WORK(&tp->phy_task, sis190_phy_task);
+	INIT_DELAYED_WORK(&tp->rx_refill, sis190_rx_refill_task);
 
 	dev->netdev_ops = &sis190_netdev_ops;
 

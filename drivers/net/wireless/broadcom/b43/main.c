@@ -3597,6 +3597,12 @@ static int b43_rng_init(struct b43_wl *wl)
 	return err;
 }
 
+/* Stop the mac80211 queue once this many frames are waiting for room in the TX
+ * status window. Stopping it whenever the window is full would cost most of the
+ * TX throughput.
+ */
+#define B43_TX_BACKLOG_LIMIT	64
+
 static void b43_tx_work(struct work_struct *work)
 {
 	struct b43_wl *wl = container_of(work, struct b43_wl, tx_work);
@@ -3613,7 +3619,20 @@ static void b43_tx_work(struct work_struct *work)
 	}
 
 	for (queue_num = 0; queue_num < B43_QOS_QUEUE_NUM; queue_num++) {
+		err = 0;
 		while (skb_queue_len(&wl->tx_queue[queue_num])) {
+			skb = skb_peek(&wl->tx_queue[queue_num]);
+			if (!b43_using_pio_transfers(dev) &&
+			    b43_dma_tx_window_full(dev, skb)) {
+				/* The next TX status report runs us again. */
+				if (skb_queue_len(&wl->tx_queue[queue_num]) >=
+				    B43_TX_BACKLOG_LIMIT) {
+					wl->tx_queue_stopped[queue_num] = true;
+					b43_stop_queue(dev, queue_num);
+					err = -EBUSY;
+				}
+				break;
+			}
 			skb = skb_dequeue(&wl->tx_queue[queue_num]);
 			if (b43_using_pio_transfers(dev))
 				err = b43_pio_tx(dev, skb);
@@ -4415,6 +4434,7 @@ redo:
 /* Locking: wl->mutex */
 static int b43_wireless_core_start(struct b43_wldev *dev)
 {
+	int queue_num;
 	int err;
 
 	B43_WARN_ON(b43_status(dev) != B43_STAT_INITIALIZED);
@@ -4437,7 +4457,12 @@ static int b43_wireless_core_start(struct b43_wldev *dev)
 		}
 	}
 
-	/* We are ready to run. */
+	/* We are ready to run. Forget about queues which were stopped because
+	 * their ring was full before a controller restart: no TX status will
+	 * ever arrive to restart them.
+	 */
+	for (queue_num = 0; queue_num < B43_QOS_QUEUE_NUM; queue_num++)
+		dev->wl->tx_queue_stopped[queue_num] = false;
 	ieee80211_wake_queues(dev->wl->hw);
 	b43_set_status(dev, B43_STAT_STARTED);
 

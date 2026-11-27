@@ -1334,6 +1334,27 @@ static struct b43_dmaring *select_ring_by_priority(struct b43_wldev *dev,
 	return ring;
 }
 
+/* Must this frame wait for TX status reports before it can be queued? */
+bool b43_dma_tx_window_full(struct b43_wldev *dev, struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct b43_dma *dma = &dev->dma;
+	int used_slots;
+
+	if ((info->flags & IEEE80211_TX_CTL_SEND_AFTER_DTIM) &&
+	    dma->tx_ring_mcast->used_slots >=
+	    B43_TXSTATUS_WINDOW_MCAST * TX_SLOTS_PER_FRAME)
+		return true;
+
+	used_slots = dma->tx_ring_AC_BK->used_slots +
+		     dma->tx_ring_AC_BE->used_slots +
+		     dma->tx_ring_AC_VI->used_slots +
+		     dma->tx_ring_AC_VO->used_slots +
+		     dma->tx_ring_mcast->used_slots;
+
+	return used_slots >= B43_TXSTATUS_WINDOW * TX_SLOTS_PER_FRAME;
+}
+
 int b43_dma_tx(struct b43_wldev *dev, struct sk_buff *skb)
 {
 	struct b43_dmaring *ring;

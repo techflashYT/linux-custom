@@ -174,6 +174,15 @@ struct b43_dmadesc_generic {
 #define B43_DMA0_RX_FW598_BUFSIZE	(B43_DMA0_RX_FW598_FO + IEEE80211_MAX_FRAME_LEN)
 #define B43_DMA0_RX_FW351_BUFSIZE	(B43_DMA0_RX_FW351_FO + IEEE80211_MAX_FRAME_LEN)
 
+/* The hardware TX status FIFO holds fewer than 16 reports. It wraps and loses
+ * reports if the firmware pushes more before the driver has read them. Limit
+ * the number of frames, over all TX rings together, which can be awaiting a
+ * report.
+ */
+#define B43_TXSTATUS_WINDOW		12
+/* Multicast frames wait for DTIM, don't let them use up the whole window */
+#define B43_TXSTATUS_WINDOW_MCAST	6
+
 /* Pointer poison */
 #define B43_DMA_PTR_POISON		((void *)ERR_PTR(-ENOMEM))
 #define b43_dma_ptr_is_poisoned(ptr)	(unlikely((ptr) == B43_DMA_PTR_POISON))
@@ -290,6 +299,8 @@ void b43_dma_free(struct b43_wldev *dev);
 
 void b43_dma_tx_suspend(struct b43_wldev *dev);
 void b43_dma_tx_resume(struct b43_wldev *dev);
+
+bool b43_dma_tx_window_full(struct b43_wldev *dev, struct sk_buff *skb);
 
 int b43_dma_tx(struct b43_wldev *dev,
 	       struct sk_buff *skb);

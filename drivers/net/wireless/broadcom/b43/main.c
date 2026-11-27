@@ -2187,7 +2187,7 @@ static void b43_fw_cb(const struct firmware *firmware, void *context)
 
 int b43_do_request_fw(struct b43_request_fw_context *ctx,
 		      const char *name,
-		      struct b43_firmware_file *fw, bool async)
+		      struct b43_firmware_file *fw, bool async, bool optional)
 {
 	struct b43_fw_header *hdr;
 	u32 size;
@@ -2244,8 +2244,16 @@ int b43_do_request_fw(struct b43_request_fw_context *ctx,
 	 * request works. For this reason, we fall through here
 	 */
 	}
-	err = request_firmware(&ctx->blob, ctx->fwname,
-			       ctx->dev->dev->dev);
+	if (optional) {
+		/* Skip the sysfs fallback, so that a missing file is reported
+		 * as -ENOENT rather than as a timeout waiting for userspace.
+		 */
+		err = request_firmware_direct(&ctx->blob, ctx->fwname,
+					      ctx->dev->dev->dev);
+	} else {
+		err = request_firmware(&ctx->blob, ctx->fwname,
+				       ctx->dev->dev->dev);
+	}
 	if (err == -ENOENT) {
 		snprintf(ctx->errors[ctx->req_type],
 			 sizeof(ctx->errors[ctx->req_type]),
@@ -2373,7 +2381,7 @@ static int b43_try_request_fw(struct b43_request_fw_context *ctx)
 	}
 	if (!filename)
 		goto err_no_ucode;
-	err = b43_do_request_fw(ctx, filename, &fw->ucode, true);
+	err = b43_do_request_fw(ctx, filename, &fw->ucode, true, false);
 	if (err)
 		goto err_load;
 
@@ -2385,7 +2393,7 @@ static int b43_try_request_fw(struct b43_request_fw_context *ctx)
 	else
 		goto err_no_pcm;
 	fw->pcm_request_failed = false;
-	err = b43_do_request_fw(ctx, filename, &fw->pcm, false);
+	err = b43_do_request_fw(ctx, filename, &fw->pcm, false, true);
 	if (err == -ENOENT) {
 		/* We did not find a PCM file? Not fatal, but
 		 * core rev <= 10 must do without hwcrypto then. */
@@ -2451,7 +2459,7 @@ static int b43_try_request_fw(struct b43_request_fw_context *ctx)
 	}
 	if (!filename)
 		goto err_no_initvals;
-	err = b43_do_request_fw(ctx, filename, &fw->initvals, false);
+	err = b43_do_request_fw(ctx, filename, &fw->initvals, false, false);
 	if (err)
 		goto err_load;
 
@@ -2513,7 +2521,7 @@ static int b43_try_request_fw(struct b43_request_fw_context *ctx)
 	}
 	if (!filename)
 		goto err_no_initvals;
-	err = b43_do_request_fw(ctx, filename, &fw->initvals_band, false);
+	err = b43_do_request_fw(ctx, filename, &fw->initvals_band, false, false);
 	if (err)
 		goto err_load;
 

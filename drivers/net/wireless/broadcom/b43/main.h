@@ -93,7 +93,7 @@ void b43_mac_switch_freq(struct b43_wldev *dev, u8 spurmode);
 
 struct b43_request_fw_context;
 int b43_do_request_fw(struct b43_request_fw_context *ctx, const char *name,
-		      struct b43_firmware_file *fw, bool async);
+		      struct b43_firmware_file *fw, bool async, bool optional);
 void b43_do_release_fw(struct b43_firmware_file *fw);
 
 #endif /* B43_MAIN_H_ */

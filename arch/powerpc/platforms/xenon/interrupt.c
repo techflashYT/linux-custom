@@ -287,7 +287,7 @@ void __init xenon_iic_init_IRQ(void)
 
 		iic_base = ioremap(res.start, 0x10000);
 
-		host = irq_domain_add_linear(NULL, XENON_NR_IRQS, &xenon_irq_host_ops, NULL);
+		host = irq_domain_create_linear(NULL, XENON_NR_IRQS, &xenon_irq_host_ops, NULL);
 		host->host_data = of_node_get(dn);
 		BUG_ON(host == NULL);
 		irq_set_default_domain(host);

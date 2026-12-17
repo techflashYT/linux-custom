@@ -603,6 +603,52 @@ static void ath9k_init_misc(struct ath9k_htc_priv *priv)
 	priv->spec_priv.spec_config.fft_period = 0x02;
 }
 
+/*
+ * The Xbox 360 S module has no EEPROM. Its EEPROM image lives in the SPI
+ * flash (with a second copy), which is memory mapped on the target. Each
+ * 32-bit word of it holds two little-endian EEPROM words, high half last.
+ */
+#define XBOX360_FLASH_EEPROM		0x0f0fe000
+#define XBOX360_FLASH_EEPROM_COPY	0x0f0ff000
+#define XBOX360_EEPROM_SIZE		512
+
+static int ath9k_htc_read_flash_eeprom(struct ath_hw *ah)
+{
+	static const u32 base[] = { XBOX360_FLASH_EEPROM,
+				    XBOX360_FLASH_EEPROM_COPY };
+	u32 addr[8], val[8];
+	int i, j, k;
+	u8 *buf;
+
+	buf = devm_kmalloc(ah->dev, XBOX360_EEPROM_SIZE, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	for (k = 0; k < ARRAY_SIZE(base); k++) {
+		for (i = 0; i < XBOX360_EEPROM_SIZE; i += sizeof(val)) {
+			for (j = 0; j < 8; j++)
+				addr[j] = base[k] + i + j * 4;
+
+			REG_READ_MULTI(ah, addr, val, 8);
+
+			for (j = 0; j < 8; j++) {
+				put_unaligned_be16(val[j], buf + i + j * 4);
+				put_unaligned_be16(val[j] >> 16,
+						   buf + i + j * 4 + 2);
+			}
+		}
+
+		if (*(u16 *)buf == AR5416_EEPROM_MAGIC) {
+			ah->nvmem_blob = (u16 *)buf;
+			ah->nvmem_blob_len = XBOX360_EEPROM_SIZE;
+			return 0;
+		}
+	}
+
+	ath_err(ath9k_hw_common(ah), "No EEPROM data in flash: %8ph\n", buf);
+	return -ENODATA;
+}
+
 static int ath9k_init_priv(struct ath9k_htc_priv *priv,
 			   u16 devid, char *product,
 			   u32 drv_info)
@@ -658,6 +704,9 @@ static int ath9k_init_priv(struct ath9k_htc_priv *priv,
 	 */
 	ath_read_cachesize(common, &csz);
 	common->cachelsz = csz << 2; /* convert to bytes */
+
+	if (drv_info == AR9271_XBOX360_USB)
+		ah->load_nvmem = ath9k_htc_read_flash_eeprom;
 
 	ret = ath9k_hw_init(ah);
 	if (ret) {

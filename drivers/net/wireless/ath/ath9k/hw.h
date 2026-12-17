@@ -976,6 +976,8 @@ struct ath_hw {
 	int (*external_reset)(void);
 
 	const struct firmware *eeprom_blob;
+	/* fills nvmem_blob, for adapters that can only do so after reset */
+	int (*load_nvmem)(struct ath_hw *ah);
 	u16 *nvmem_blob;	/* devres managed */
 	size_t nvmem_blob_len;
 

@@ -66,7 +66,7 @@ static bool ath9k_hw_4k_fill_eeprom(struct ath_hw *ah)
 		ath_dbg(common, EEPROM, "Reading from EEPROM, not flash\n");
 	}
 
-	if (common->bus_ops->ath_bus_type == ATH_USB)
+	if (common->bus_ops->ath_bus_type == ATH_USB && !ah->nvmem_blob)
 		return __ath9k_hw_usb_4k_fill_eeprom(ah);
 	else
 		return __ath9k_hw_4k_fill_eeprom(ah);

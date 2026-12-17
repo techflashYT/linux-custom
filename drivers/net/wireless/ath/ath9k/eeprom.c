@@ -658,6 +658,13 @@ void ath9k_hw_get_gain_boundaries_pdadcs(struct ath_hw *ah,
 
 int ath9k_hw_eeprom_init(struct ath_hw *ah)
 {
+	if (ah->load_nvmem) {
+		int ret = ah->load_nvmem(ah);
+
+		if (ret)
+			return ret;
+	}
+
 	if (AR_SREV_9300_20_OR_LATER(ah))
 		ah->eep_ops = &eep_ar9300_ops;
 	else if (AR_SREV_9287(ah)) {

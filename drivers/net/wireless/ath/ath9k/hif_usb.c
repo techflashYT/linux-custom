@@ -59,6 +59,9 @@ static const struct usb_device_id ath9k_hif_usb_ids[] = {
 	{ USB_DEVICE(0x0930, 0x0a08),
 	  .driver_info = AR9280_USB },  /* Toshiba WLM-20U2 and GN-1080 */
 
+	{ USB_DEVICE(0x045e, 0x02ab),
+	  .driver_info = AR9271_XBOX360_USB },  /* Xbox 360 S internal WiFi */
+
 	{ USB_DEVICE(0x0cf3, 0x20ff),
 	  .driver_info = STORAGE_DEVICE },
 

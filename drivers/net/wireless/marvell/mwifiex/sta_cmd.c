@@ -2439,8 +2439,15 @@ int mwifiex_sta_init_cmd(struct mwifiex_private *priv, u8 first_sta)
 					       HostCmd_CMD_802_11_PS_MODE_ENH,
 					       EN_AUTO_PS, BITMAP_STA_PS, NULL,
 					       true);
-			if (ret)
-				return -1;
+			if (ret) {
+				/* Some firmware (Xbox 360 88W8786U) rejects STA
+				 * power save: keep running with it disabled.
+				 */
+				mwifiex_dbg(priv->adapter, ERROR,
+					    "firmware rejected IEEE PS, continuing without it\n");
+				priv->adapter->ps_mode =
+					MWIFIEX_802_11_POWER_MODE_CAM;
+			}
 		}
 
 		if (drcs) {
@@ -2497,7 +2504,8 @@ int mwifiex_sta_init_cmd(struct mwifiex_private *priv, u8 first_sta)
 				       EN_AUTO_PS, BITMAP_AUTO_DS,
 				       &auto_ds, true);
 		if (ret)
-			return -1;
+			mwifiex_dbg(priv->adapter, ERROR,
+				    "firmware rejected auto deep sleep, continuing without it\n");
 	}
 
 	if (priv->bss_type != MWIFIEX_BSS_TYPE_UAP) {

@@ -22,6 +22,8 @@
 #define USB8997_PID_1		0x2052
 #define USB8997_PID_2		0x204e
 
+#define MS_XBOX_VID		0x045e
+#define USB8786_PID_1		0x0765
 
 #define USB8XXX_FW_DNLD		1
 #define USB8XXX_FW_READY	2
@@ -36,6 +38,8 @@
 #define USB8797_DEFAULT_FW_NAME	"mrvl/usb8797_uapsta.bin"
 #define USB8801_DEFAULT_FW_NAME	"mrvl/usb8801_uapsta.bin"
 #define USB8997_DEFAULT_FW_NAME	"mrvl/usbusb8997_combo_v4.bin"
+
+#define USB8786_DEFAULT_FW_NAME	"mrvl/usb8786_uapsta.bin"
 
 #define FW_DNLD_TX_BUF_SIZE	620
 #define FW_DNLD_RX_BUF_SIZE	2048

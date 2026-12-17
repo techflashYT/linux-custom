@@ -542,7 +542,7 @@ static int _mwifiex_fw_dpc(const struct firmware *firmware, void *context)
 	struct wireless_dev *wdev;
 	struct completion *fw_done = adapter->fw_done;
 
-	if (!firmware) {
+	if (!firmware && !adapter->no_fw_file) {
 		mwifiex_dbg(adapter, ERROR,
 			    "Failed to get firmware %s\n", adapter->fw_name);
 		goto err_dnld_fw;
@@ -550,8 +550,10 @@ static int _mwifiex_fw_dpc(const struct firmware *firmware, void *context)
 
 	memset(&fw, 0, sizeof(struct mwifiex_fw_image));
 	adapter->firmware = firmware;
-	fw.fw_buf = (u8 *) adapter->firmware->data;
-	fw.fw_len = adapter->firmware->size;
+	if (firmware) {
+		fw.fw_buf = (u8 *) firmware->data;
+		fw.fw_len = firmware->size;
+	}
 
 	if (adapter->if_ops.dnld_fw) {
 		ret = adapter->if_ops.dnld_fw(adapter, &fw);
@@ -695,10 +697,28 @@ static void mwifiex_fw_dpc(const struct firmware *firmware, void *context)
  * This function gets the firmware and (if called asynchronously) kicks off the
  * HW init when done.
  */
+static void mwifiex_nofw_work(struct work_struct *work)
+{
+	struct mwifiex_adapter *adapter =
+		container_of(work, struct mwifiex_adapter, nofw_work);
+
+	mwifiex_fw_dpc(NULL, adapter);
+}
+
 static int mwifiex_init_hw_fw(struct mwifiex_adapter *adapter,
 			      bool req_fw_nowait)
 {
 	int ret;
+
+	/* adapters running their own firmware need no file */
+	if (adapter->no_fw_file) {
+		adapter->firmware = NULL;
+		if (req_fw_nowait) {
+			INIT_WORK(&adapter->nofw_work, mwifiex_nofw_work);
+			schedule_work(&adapter->nofw_work);
+		}
+		return 0;
+	}
 
 	/* Override default firmware with manufacturing one if
 	 * manufacturing mode is enabled

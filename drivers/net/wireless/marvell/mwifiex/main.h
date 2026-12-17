@@ -856,6 +856,8 @@ struct mwifiex_adapter {
 	struct mwifiex_private *priv[MWIFIEX_MAX_BSS_NUM];
 	u8 priv_num;
 	const struct firmware *firmware;
+	bool no_fw_file;	/* adapter runs its own firmware */
+	struct work_struct nofw_work;
 	char fw_name[32];
 	int winner;
 	struct device *dev;

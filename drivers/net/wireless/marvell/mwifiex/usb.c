@@ -18,6 +18,8 @@ static const struct usb_device_id mwifiex_usb_table[] = {
 	{USB_DEVICE_AND_INTERFACE_INFO(USB8XXX_VID, USB8766_PID_2,
 				       USB_CLASS_VENDOR_SPEC,
 				       USB_SUBCLASS_VENDOR_SPEC, 0xff)},
+	/* Xbox 360 Marvell 88W8786U firmware-download and runtime IDs. */
+	{USB_DEVICE(MS_XBOX_VID, USB8786_PID_1)},
 	/* 8797 */
 	{USB_DEVICE(USB8XXX_VID, USB8797_PID_1)},
 	{USB_DEVICE_AND_INTERFACE_INFO(USB8XXX_VID, USB8797_PID_2,
@@ -407,6 +409,7 @@ static int mwifiex_usb_probe(struct usb_interface *intf,
 	/* PID_1 is used for firmware downloading only */
 	switch (id_product) {
 	case USB8766_PID_1:
+	case USB8786_PID_1:
 	case USB8797_PID_1:
 	case USB8801_PID_1:
 	case USB8997_PID_1:
@@ -1315,6 +1318,13 @@ static int mwifiex_register_dev(struct mwifiex_adapter *adapter)
 		strcpy(adapter->fw_name, USB8766_DEFAULT_FW_NAME);
 		adapter->ext_scan = true;
 		break;
+	case USB8786_PID_1:
+		adapter->tx_buf_size = MWIFIEX_TX_DATA_BUF_SIZE_2K;
+		/* runs its own flash firmware: no firmware file needed */
+		adapter->no_fw_file = true;
+		/* this firmware only supports the legacy scan command */
+		adapter->ext_scan = false;
+		break;
 	case USB8801_PID_1:
 	case USB8801_PID_2:
 		adapter->tx_buf_size = MWIFIEX_TX_DATA_BUF_SIZE_2K;
@@ -1504,11 +1514,129 @@ fw_exit:
 	return ret;
 }
 
+/* Xbox 360 88W8786U: the console boots the adapter's own flash firmware by
+ * sending a 16-byte "MRVL" message from boot ROM mode; the adapter answers
+ * with an 8-byte ack and then an EVENT_INIT_DONE event. No image is sent.
+ * Both states report the same USB descriptors. A framed FUNC_INIT tells
+ * them apart: the boot ROM answers with 8 bytes (first word 1), running
+ * firmware with a 0xF00DFACE command response (or a pending event).
+ * Never send MRVL or a bare packet to running firmware: it wedges its pipe.
+ */
+#define XBOX_MRVL_MSG_LEN	16
+#define XBOX_EVENT_INIT_DONE	0x00000007
+
+static int mwifiex_usb_xbox_probe(struct mwifiex_adapter *adapter)
+{
+	__le32 *buf;
+	u32 len, type;
+	int ret, i;
+
+	buf = kzalloc(FW_DNLD_RX_BUF_SIZE, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	buf[0] = cpu_to_le32(MWIFIEX_USB_TYPE_CMD);
+	buf[1] = cpu_to_le32(HostCmd_CMD_FUNC_INIT | (8 << 16));
+	buf[2] = cpu_to_le32(1);
+	len = 12;
+	ret = mwifiex_write_data_sync(adapter, (u8 *)buf, &len,
+				      MWIFIEX_USB_EP_CMD_EVENT, 1000);
+	if (ret)
+		goto out;
+
+	ret = -ETIMEDOUT;
+	for (i = 0; i < 3; i++) {
+		len = FW_DNLD_RX_BUF_SIZE;
+		if (mwifiex_read_data_sync(adapter, (u8 *)buf, &len,
+					   MWIFIEX_USB_EP_CMD_EVENT, 2000))
+			break;
+		type = le32_to_cpu(buf[0]);
+		if (type == MWIFIEX_USB_TYPE_CMD ||
+		    type == MWIFIEX_USB_TYPE_EVENT) {
+			ret = 0;	/* running firmware */
+			break;
+		}
+		if (len == 8 && type == 1) {
+			ret = 1;	/* boot ROM */
+			break;
+		}
+	}
+out:
+	kfree(buf);
+	return ret;
+}
+
+static int mwifiex_usb_xbox_boot(struct mwifiex_adapter *adapter)
+{
+	u8 *buf;
+	u32 len, type, id;
+	int ret, i;
+
+	buf = kzalloc(FW_DNLD_RX_BUF_SIZE, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	memcpy(buf, "MRVL", 4);
+	buf[4] = 1;
+	len = XBOX_MRVL_MSG_LEN;
+	ret = mwifiex_write_data_sync(adapter, buf, &len,
+				      MWIFIEX_USB_EP_CMD_EVENT, 1000);
+	if (ret)
+		goto out;
+
+	/* ack first, then the init-done event */
+	ret = -ETIMEDOUT;
+	for (i = 0; i < 3; i++) {
+		len = FW_DNLD_RX_BUF_SIZE;
+		if (mwifiex_read_data_sync(adapter, buf, &len,
+					   MWIFIEX_USB_EP_CMD_EVENT, 3000))
+			break;
+		if (len < 8)
+			continue;
+		type = le32_to_cpup((__le32 *)buf);
+		id = le32_to_cpup((__le32 *)(buf + 4));
+		if (type == MWIFIEX_USB_TYPE_EVENT &&
+		    id == XBOX_EVENT_INIT_DONE) {
+			ret = 0;
+			break;
+		}
+	}
+out:
+	kfree(buf);
+	return ret;
+}
+
 static int mwifiex_usb_dnld_fw(struct mwifiex_adapter *adapter,
 			struct mwifiex_fw_image *fw)
 {
 	int ret;
 	struct usb_card_rec *card = (struct usb_card_rec *)adapter->card;
+
+	if (card->usb_boot_state == USB8XXX_FW_DNLD && adapter->no_fw_file) {
+		/* Xbox adapter: boot ROM or already running? */
+		ret = mwifiex_usb_xbox_probe(adapter);
+		if (ret < 0) {
+			mwifiex_dbg(adapter, ERROR,
+				    "Xbox adapter state probe failed: %d\n",
+				    ret);
+			return -1;
+		}
+		mwifiex_dbg(adapter, MSG, "info: Xbox adapter is %s\n",
+			    ret ? "in boot ROM mode" : "already running");
+		if (ret) {
+			ret = mwifiex_usb_xbox_boot(adapter);
+			if (ret) {
+				mwifiex_dbg(adapter, ERROR,
+					    "Xbox adapter MRVL boot failed: %d\n",
+					    ret);
+				return -1;
+			}
+			mwifiex_dbg(adapter, MSG,
+				    "info: Xbox adapter booted its flash firmware\n");
+		}
+		/* The USB ID never changes, so go straight to runtime. */
+		card->usb_boot_state = USB8XXX_FW_READY;
+	}
 
 	if (card->usb_boot_state == USB8XXX_FW_DNLD) {
 		ret = mwifiex_prog_fw_w_helper(adapter, fw);

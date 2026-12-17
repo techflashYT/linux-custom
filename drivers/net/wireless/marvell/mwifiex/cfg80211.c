@@ -3111,8 +3111,12 @@ struct wireless_dev *mwifiex_add_virtual_intf(struct wiphy *wiphy,
 
 		ret = mwifiex_send_cmd(priv, HostCmd_CMD_SET_BSS_MODE,
 				       HostCmd_ACT_GEN_SET, 0, NULL, true);
-		if (ret)
-			goto err_set_bss_mode;
+		if (ret) {
+			/* The Xbox 360 88W8786U firmware lacks this command */
+			mwifiex_dbg(adapter, ERROR,
+				    "firmware rejected SET_BSS_MODE, continuing\n");
+			ret = 0;
+		}
 
 		ret = mwifiex_sta_init_cmd(priv, false);
 		if (ret)
@@ -3206,7 +3210,6 @@ err_alloc_name:
 	free_netdev(dev);
 	priv->netdev = NULL;
 err_sta_init:
-err_set_bss_mode:
 err_alloc_netdev:
 	memset(&priv->wdev, 0, sizeof(priv->wdev));
 	priv->wdev.iftype = NL80211_IFTYPE_UNSPECIFIED;

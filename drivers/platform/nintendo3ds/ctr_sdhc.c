@@ -775,7 +775,7 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
 	if (!clkrate)
 		return -EINVAL;
 
-	mmc = mmc_alloc_host(sizeof(struct ctr_sdhc), dev);
+	mmc = devm_mmc_alloc_host(dev, sizeof(struct ctr_sdhc));
 	if (!mmc)
 		return -ENOMEM;
 
@@ -783,10 +783,8 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, host);
 
 	/* set up host data */
-	if (of_property_read_u32(dev->of_node, "fifo-addr", &host->fifo_addr)) {
-		err = -EINVAL;
-		goto free_mmc;
-	}
+	if (of_property_read_u32(dev->of_node, "fifo-addr", &host->fifo_addr))
+		return -EINVAL;
 
 	host->dev = dev;
 	host->mmc = mmc;
@@ -796,7 +794,7 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
 	if (IS_ERR(host->dma_chan)) {
 		dev_err(dev, "failed to get DMA channel\n");
 		err = PTR_ERR(host->dma_chan);
-		goto free_mmc;
+		return err;
 	}
 
 	host->regs = devm_platform_ioremap_resource(pdev, 0);
@@ -852,7 +850,7 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
 					ctr_sdhc_irq_primary, ctr_sdhc_irq_thread,
 					IRQF_ONESHOT, dev_name(dev), host);
 	if (err)
-		goto free_mmc;
+		return err;
 
 	/*
 	 * The DAT1 card interrupt (second GIC line): a light hard handler that
@@ -861,7 +859,7 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
 	err = devm_request_irq(dev, platform_get_irq(pdev, 1),
 			       ctr_sdhc_sdio_irq, 0, dev_name(dev), host);
 	if (err)
-		goto free_mmc;
+		return err;
 
 	mmc_add_host(mmc);
 	pm_suspend_ignore_children(&pdev->dev, 1);
@@ -869,9 +867,6 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
 
 free_dmachan:
 	dma_release_channel(host->dma_chan);
-
-free_mmc:
-	mmc_free_host(mmc);
 	return err;
 }
 

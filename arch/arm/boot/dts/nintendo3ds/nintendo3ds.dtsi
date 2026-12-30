@@ -348,10 +348,10 @@
 			interrupts = <GIC_PPI 13 (GIC_CPU_MASK_RAW(0xF) | IRQ_TYPE_EDGE_RISING)>;
 		};
 
-		watchdog: twd-watchdog@17e00620 {
-			compatible = "arm,arm11mp-twd-wdt";
-			reg = <0x17E00620 0x20>;
-			interrupts = <GIC_PPI 14 (GIC_CPU_MASK_RAW(0xF) | IRQ_TYPE_EDGE_RISING)>;
+		/* CPU0's watchdog, through its alias, used as a free-running timer */
+		wdt_timer: timer@17e00720 {
+			compatible = "nintendo,3ds-wdt-timer";
+			reg = <0x17E00720 0x20>;
 		};
 
 		gic: interrupt-controller@17e01000 {

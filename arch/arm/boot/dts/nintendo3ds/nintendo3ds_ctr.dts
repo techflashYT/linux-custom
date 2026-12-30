@@ -63,3 +63,7 @@
 &timer {
 	clocks = <&refclk>;
 };
+
+&wdt_timer {
+	clocks = <&refclk>;
+};

@@ -228,13 +228,9 @@
 					off = <0x01>;
 				};
 
-				reboot_reg: reset-regulator@20 {
-					compatible = "nintendo,3dsmcu-regulator";
-					regulator-name = "Reboot";
-
+				mcu-reset@20 {
+					compatible = "nintendo,3dsmcu-reset";
 					reg = <0x20>;
-					on = <0x00>;
-					off = <0x04>;
 				};
 
 				panel_reg: panel-regulator@22 {

@@ -15,6 +15,7 @@
 #include <linux/slab.h>
 #include <linux/wait.h>
 #include <linux/delay.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/interrupt.h>
@@ -30,10 +31,12 @@
 #define I2C_CNT_IRQEN	BIT(6)
 #define I2C_CNT_BUSY	BIT(7)
 
-#define CTR_I2C_TIMEOUT	msecs_to_jiffies(100)
+#define CTR_I2C_TIMEOUT_MS	100
+#define CTR_I2C_TIMEOUT		msecs_to_jiffies(CTR_I2C_TIMEOUT_MS)
 
 struct ctr_i2c {
 	unsigned irq;
+	bool atomic;
 	void __iomem *base;
 
 	wait_queue_head_t wq;
@@ -72,7 +75,17 @@ static void ctr_i2c_write_scl(struct ctr_i2c *i2c, u16 scl)
 
 static int ctr_i2c_wait_busy(struct ctr_i2c *i2c)
 {
-	long res = wait_event_interruptible_timeout(
+	long res;
+	u8 cnt;
+
+	/* no sleeping or IRQs during restart/poweroff, so poll instead */
+	if (i2c->atomic)
+		return read_poll_timeout_atomic(ctr_i2c_read_cnt, cnt,
+						!(cnt & I2C_CNT_BUSY), 10,
+						CTR_I2C_TIMEOUT_MS * USEC_PER_MSEC,
+						false, i2c);
+
+	res = wait_event_interruptible_timeout(
 		i2c->wq, !(ctr_i2c_read_cnt(i2c) & I2C_CNT_BUSY),
 		CTR_I2C_TIMEOUT);
 
@@ -172,6 +185,19 @@ static int ctr_i2c_master_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs,
 	return i;
 }
 
+static int ctr_i2c_master_xfer_atomic(struct i2c_adapter *adap,
+				      struct i2c_msg *msgs, int num)
+{
+	int ret;
+	struct ctr_i2c *i2c = container_of(adap, struct ctr_i2c, adap);
+
+	i2c->atomic = true;
+	ret = ctr_i2c_master_xfer(adap, msgs, num);
+	i2c->atomic = false;
+
+	return ret;
+}
+
 static u32 ctr_i2c_functionality(struct i2c_adapter *adap)
 {
 	return I2C_FUNC_I2C | I2C_FUNC_NOSTART;
@@ -179,6 +205,7 @@ static u32 ctr_i2c_functionality(struct i2c_adapter *adap)
 
 static const struct i2c_algorithm ctr_i2c_algo = {
 	.master_xfer	= ctr_i2c_master_xfer,
+	.master_xfer_atomic = ctr_i2c_master_xfer_atomic,
 	.functionality	= ctr_i2c_functionality,
 };
 

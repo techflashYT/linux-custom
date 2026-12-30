@@ -10,10 +10,11 @@ obj-$(CONFIG_CTR_TSC_TOUCH)	+= tsc/touch.o
 
 obj-$(CONFIG_CTR_I2C)	+= ctr_i2c.o
 
-# interrupt controller and regulator are
+# interrupt controller, regulator and reset are
 # always enabled if the MCU is enabled
 obj-$(CONFIG_CTR_MCU)	+= mcu/intc.o
 obj-$(CONFIG_CTR_MCU)	+= mcu/regulator.o
+obj-$(CONFIG_CTR_MCU)	+= mcu/reset.o
 
 obj-$(CONFIG_CTR_MCUACCEL)	+= mcu/accel.o
 obj-$(CONFIG_CTR_MCULED)	+= mcu/led.o

@@ -679,7 +679,15 @@ static void dma_cache_maint_page(phys_addr_t phys, size_t size,
 void arch_sync_dma_for_device(phys_addr_t paddr, size_t size,
 			      enum dma_data_direction dir)
 {
+	/*
+	 * Read/write for ownership only works if the cache operation runs on
+	 * the same CPU as the access that pulled the line in.
+	 */
+	if (IS_ENABLED(CONFIG_DMA_CACHE_RWFO))
+		preempt_disable();
 	dma_cache_maint_page(paddr, size, dir, dmac_map_area);
+	if (IS_ENABLED(CONFIG_DMA_CACHE_RWFO))
+		preempt_enable();
 
 	if (dir == DMA_FROM_DEVICE) {
 		outer_inv_range(paddr, paddr + size);

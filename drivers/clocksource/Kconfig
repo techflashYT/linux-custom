@@ -398,6 +398,16 @@ config SUN50I_ERRATUM_UNKNOWN1
 	  the Allwinner A64 SoC. The workaround will only be active if the
 	  allwinner,erratum-unknown1 property is found in the timer node.
 
+config CLKSRC_NINTENDO3DS
+	bool "Nintendo 3DS watchdog clocksource" if COMPILE_TEST
+	depends on GENERIC_SCHED_CLOCK
+	select CLKSRC_MMIO
+	select TIMER_OF
+	help
+	  This option enables a clocksource and sched_clock for the Nintendo
+	  3DS, using the ARM11 MPCore watchdog of CPU0 as a free-running
+	  counter.
+
 config ARM_GLOBAL_TIMER
 	bool "Support for the ARM global timer" if COMPILE_TEST
 	select TIMER_OF if OF

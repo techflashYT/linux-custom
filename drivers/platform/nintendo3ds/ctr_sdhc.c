@@ -54,8 +54,9 @@ enum {
 // freeze the CLK pin when inactive if running above 10MHz
 #define SDHC_CLKFREEZE_THRESHOLD	(10000000)
 
-// size of the uncached DMA bounce buffer; caps the largest transfer
-#define CTR_SDHC_BOUNCE_SIZE	(128 * 1024)
+// largest transfer; also the size of the bounce buffer for unaligned ones
+#define CTR_SDHC_MAX_REQ_SIZE	(128 * 1024)
+#define CTR_SDHC_MAX_SEGS	32
 
 #define ctr_sdhc_reg16_set(h, o, v)	iowrite16((v), (h)->regs + (o))
 #define ctr_sdhc_reg32_set(h, o, v)	iowrite32((v), (h)->regs + (o))
@@ -225,6 +226,13 @@ static void __ctr_sdhc_set_ios(struct ctr_sdhc *host, struct mmc_ios *ios)
 	mdelay(10);
 }
 
+static void ctr_sdhc_unmap_data(struct ctr_sdhc *host, struct mmc_data *data)
+{
+	if (!host->bounced)
+		dma_unmap_sg(host->dma_chan->device->dev, data->sg,
+			     data->sg_len, mmc_get_dma_dir(data));
+}
+
 static void ctr_sdhc_check_done(struct ctr_sdhc *host, int err)
 {
 	struct mmc_request *mrq;
@@ -272,15 +280,18 @@ static void ctr_sdhc_check_done(struct ctr_sdhc *host, int err)
 	/*
 	 * Done outside done_lock and safe because we own the request
 	 * (SDHC_FULL_DONE claimed above): on error a pending DMA may still be
-	 * outstanding, tear it down; on a successful read, copy the freshly
-	 * DMA'd data out of the uncached bounce into the request.
+	 * outstanding, tear it down; on a successful bounced read, copy the
+	 * freshly DMA'd data into the request.
 	 */
 	if (mrq->data) {
 		struct mmc_data *data = mrq->data;
 
 		if (err < 0)
 			dmaengine_terminate_async(host->dma_chan);
-		else if (data->flags & MMC_DATA_READ)
+
+		ctr_sdhc_unmap_data(host, data);
+
+		if (err >= 0 && host->bounced && (data->flags & MMC_DATA_READ))
 			sg_copy_from_buffer(data->sg, data->sg_len,
 					    host->bounce,
 					    (size_t)data->blksz * data->blocks);
@@ -500,31 +511,33 @@ static void ctr_sdhc_dma_callback(void *async_param)
 
 
 /** Data and command request issuing */
+static bool ctr_sdhc_needs_bounce(struct mmc_data *data)
+{
+	struct scatterlist *sg;
+	int i;
+
+	/* a partial cache line can't be safely shared with a DMA transfer */
+	for_each_sg(data->sg, sg, data->sg_len, i)
+		if (!IS_ALIGNED(sg->offset | sg->length, ARCH_DMA_MINALIGN))
+			return true;
+
+	return false;
+}
+
 static int ctr_sdhc_start_data(struct ctr_sdhc *host, struct mmc_data *data)
 {
 	struct dma_slave_config dmacfg = {};
 	struct dma_chan *dma = host->dma_chan;
 	size_t len = (size_t)data->blksz * data->blocks;
+	int nents;
 
-	/*
-	 * Stage every transfer through the uncached bounce buffer (see struct
-	 * ctr_sdhc): on this non-snooping ARM11 MPCore, DMAing straight into the
-	 * request pages leaves stale/garbage data in whichever core later reads
-	 * it, because cache-invalidate maintenance is not broadcast across cores.
-	 */
-	if (len > host->bounce_size) {
-		dev_err(host->dev, "transfer of %zu B exceeds bounce buffer\n",
-			len);
+	if (len > CTR_SDHC_MAX_REQ_SIZE) {
+		dev_err(host->dev, "transfer of %zu B is too large\n", len);
 		return -EINVAL;
 	}
 
-	if (data->flags & MMC_DATA_WRITE) {
-		sg_copy_to_buffer(data->sg, data->sg_len, host->bounce, len);
-		dmacfg.direction = DMA_MEM_TO_DEV;
-	} else {
-		dmacfg.direction = DMA_DEV_TO_MEM;
-	}
-
+	dmacfg.direction = (data->flags & MMC_DATA_WRITE) ?
+			   DMA_MEM_TO_DEV : DMA_DEV_TO_MEM;
 	dmacfg.src_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
 	dmacfg.dst_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
 	dmacfg.src_maxburst = 256 / 4;
@@ -533,12 +546,29 @@ static int ctr_sdhc_start_data(struct ctr_sdhc *host, struct mmc_data *data)
 	dmacfg.dst_addr = host->fifo_addr;
 	dmaengine_slave_config(dma, &dmacfg);
 
-	host->txdesc = dmaengine_prep_slave_single(dma, host->bounce_dma, len,
-						   dmacfg.direction,
-						   DMA_PREP_INTERRUPT);
+	host->bounced = ctr_sdhc_needs_bounce(data);
+	if (host->bounced) {
+		if (data->flags & MMC_DATA_WRITE)
+			sg_copy_to_buffer(data->sg, data->sg_len,
+					  host->bounce, len);
+
+		host->txdesc = dmaengine_prep_slave_single(dma,
+				host->bounce_dma, len, dmacfg.direction,
+				DMA_PREP_INTERRUPT);
+	} else {
+		nents = dma_map_sg(dma->device->dev, data->sg, data->sg_len,
+				   mmc_get_dma_dir(data));
+		if (!nents)
+			return -ENOMEM;
+
+		host->txdesc = dmaengine_prep_slave_sg(dma, data->sg, nents,
+				dmacfg.direction, DMA_PREP_INTERRUPT);
+	}
+
 	if (!host->txdesc) {
 		dev_err(host->dev,
 			"failed to create DMA transfer descriptor\n");
+		ctr_sdhc_unmap_data(host, data);
 		return -ENOMEM;
 	}
 
@@ -675,6 +705,8 @@ static void ctr_sdhc_request(struct mmc_host *mmc, struct mmc_request *mrq)
 	} else {
 		host->mrq = mrq;
 		cmd->error = ctr_sdhc_start_request(host, mrq);
+		if (cmd->error)
+			host->mrq = NULL;
 	}
 
 	if (cmd->error) {
@@ -803,9 +835,8 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
 		goto free_dmachan;
 	}
 
-	/* uncached DMA staging buffer (see struct ctr_sdhc / ctr_sdhc_start_data) */
-	host->bounce_size = CTR_SDHC_BOUNCE_SIZE;
-	host->bounce = dmam_alloc_coherent(dev, host->bounce_size,
+	/* uncached staging buffer for transfers that can't be DMA'd directly */
+	host->bounce = dmam_alloc_coherent(dev, CTR_SDHC_MAX_REQ_SIZE,
 					   &host->bounce_dma, GFP_KERNEL);
 	if (!host->bounce) {
 		dev_err(dev, "failed to allocate DMA bounce buffer\n");
@@ -826,15 +857,14 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
 	mmc->ocr_avail = MMC_VDD_32_33 | MMC_VDD_33_34;
 
 	mmc->max_blk_size = 0x200;
-	/* every transfer is staged through the fixed-size bounce buffer */
-	mmc->max_blk_count = CTR_SDHC_BOUNCE_SIZE / mmc->max_blk_size;
+	mmc->max_blk_count = CTR_SDHC_MAX_REQ_SIZE / mmc->max_blk_size;
 
 	mmc->f_max = clkrate / 2;
 	mmc->f_min = clkrate / 512;
 
-	mmc->max_segs = 1;
-	mmc->max_seg_size = CTR_SDHC_BOUNCE_SIZE;
-	mmc->max_req_size = CTR_SDHC_BOUNCE_SIZE;
+	mmc->max_segs = CTR_SDHC_MAX_SEGS;
+	mmc->max_seg_size = CTR_SDHC_MAX_REQ_SIZE;
+	mmc->max_req_size = CTR_SDHC_MAX_REQ_SIZE;
 
 	err = mmc_of_parse(mmc);
 	if (err < 0)
